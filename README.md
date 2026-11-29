@@ -193,3 +193,40 @@ Because the outbox row is committed with the listing, a crash between the two wr
 - Should the outbox live in MySQL (simple, transactional, one database to back up) or should a message queue such as Redis or RabbitMQ be added? MySQL is the simpler starting point.
 - Should the indexer run inside the backend container or as its own service? I'd recommend its own service once imports are large.
 - Is eventual consistency acceptable? Vector search may lag MySQL by a few seconds during a big import. The read path already re-checks MySQL, so this is only a freshness question, not a correctness one.
+
+### 4. A chat scoped to a particular website
+
+Today the assistant searches the whole inventory, across all dealerships. The fourth improvement gives each website its own chatbot that answers only from that site's data, with its own name, tone and greeting. A car dealership's site would get a chat about its own cars; an apartment community's site would get a chat about its own units.
+
+**Make the website a first-class entity.** Add a `sites` table (`id`, `name`, `domain`, `site_type` = `dealership` | `apartment`, `public_key`, `assistant_name`, `greeting`, `system_prompt_extra`, `allowed_origins`). A dealership or property is linked to one site, and every listing belongs to a site through that link.
+
+**Scope every layer to the site:**
+- **MySQL:** listings and chat sessions carry a `site_id`. Queries filter on it, and each API key or public key resolves to exactly one site.
+- **Vector database:** each vector's metadata includes `site_id`, and every search filters on it. Retrieval can't return another site's listings even if the question names them.
+- **Prompt:** the site's `assistant_name`, tone and `system_prompt_extra` are added to the system prompt, and the context is limited to that site's verified listings.
+- **Sessions:** conversation history is stored per site and per visitor, so one site's chat history doesn't leak into another's.
+
+**Two ways to isolate the vectors:**
+- **One collection, `site_id` filter (recommended to start).** Simple to run and back up, and a single index per model version. The filter must be applied on every query, which the search function can enforce.
+- **One collection per site.** Stronger isolation and easy per-site deletion, but more collections to manage and re-index when the embedding model changes.
+
+**Delivery to a website:**
+- A **chat page** per site at a URL like `/chat/{site_key}` for testing and standalone use.
+- An **embeddable widget**: a `<script>` snippet the site owner pastes into their pages, which loads the chat in a frame. Restrict it with `allowed_origins` so the key can't be used from other domains.
+- A **public key** that only identifies the site. It must not grant admin access, so the admin API keeps its own credentials.
+
+**Admin side:**
+- A **Sites** tab to create a site, set its assistant name, greeting and extra instructions, and copy its embed snippet.
+- Imports and manual edits choose a site, so each listing has an owner.
+- Per-site stats: number of listings, sync status, and recent questions to see what visitors ask.
+
+**Constraints to plan for:**
+- **Isolation is enforced in code, not by the model.** The prompt can ask the assistant to stay on topic, but only the query filter keeps data separate. Tests should check that a question about another site's listing returns nothing.
+- **Abuse.** Public chat endpoints cost money per request, so add rate limits per visitor and per site, and a cap on conversation length.
+- **Speech mode on embedded pages** needs the widget to be served over HTTPS on the site's domain, because browsers require a secure context for microphone access.
+
+**Open decisions:**
+- Should the first version support both dealerships and apartments, or only dealerships?
+- Do visitors need accounts, or is an anonymous session per browser enough?
+- Should sites share one vector collection with a filter, or get their own collections?
+- Who owns a site's admin login? One login for the whole app, or one per site?
