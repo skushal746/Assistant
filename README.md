@@ -164,3 +164,32 @@ I'd recommend the second option, with a per-type schema registry that validates 
 - Which sources come first: CSV/JSON uploads, feeds, or HTML scraping? Uploads and feeds are the safest starting point.
 - Should the apartment type be added now, or after the generic pipeline works with vehicles?
 - Should imports run on demand only, or on a schedule?
+
+### 3. Guarantee that imported data reaches both MySQL and the vector database
+
+Improvement 2 adds an indexing step, but it doesn't say how to keep the two stores consistent when thousands of rows are imported at once. Today a single manual edit is written to MySQL, then indexed, and a failed index is marked `failed`. That approach doesn't scale to bulk imports, and a failure partway through a 5,000-row import would leave the stores out of step. This improvement makes every import write to both stores reliably.
+
+**Approach: transactional outbox.**
+1. Each import batch writes its listing rows to MySQL and, in the same transaction, writes one `index_outbox` row per changed listing (`listing_id`, `operation` = `upsert` | `delete`, `status`, `attempts`, `last_error`).
+2. A separate indexer worker reads pending outbox rows in batches, builds the vector text, embeds the batch in one call, upserts into the vector database, and marks the rows `done`.
+3. Failed rows are retried with backoff. After a set number of attempts they are marked `dead` and show up in the Imports tab for review.
+
+Because the outbox row is committed with the listing, a crash between the two writes can't lose an index update. The worker can be restarted safely at any point.
+
+**Why this fits the container split:** the indexer is a fifth service (or a second process in the backend image) that talks to MySQL and `chroma`. It can be scaled or restarted without touching the API, and imports never block on the vector database being up.
+
+**Details that matter for bulk imports:**
+- **Batching.** Embed and upsert in batches (for example 64–256 listings per call). Per-row calls are the main throughput bottleneck.
+- **Idempotent writes.** Vector IDs are derived from the listing's primary key, so retries overwrite rather than duplicate.
+- **Coalescing.** If a listing is updated several times before the worker runs, keep one outbox row and index the latest state, not each intermediate version.
+- **Deletes and status changes.** A listing marked `sold` stays indexed but is filtered out at query time, as today. Hard deletes write a `delete` outbox row so the vector is removed.
+- **Re-embedding.** Changing the embedding model requires re-indexing every listing. Store the embedding model name with each outbox entry, or keep a version in the vector collection name, so old and new vectors aren't mixed.
+
+**Verification:**
+- A reconciliation job compares the MySQL listing IDs with the vector IDs and reports or repairs mismatches. Run it after each large import and on a schedule.
+- Each import job report shows counts for MySQL writes, vector upserts, and dead letters, so a partial failure is visible rather than silent.
+
+**Open decisions:**
+- Should the outbox live in MySQL (simple, transactional, one database to back up) or should a message queue such as Redis or RabbitMQ be added? MySQL is the simpler starting point.
+- Should the indexer run inside the backend container or as its own service? I'd recommend its own service once imports are large.
+- Is eventual consistency acceptable? Vector search may lag MySQL by a few seconds during a big import. The read path already re-checks MySQL, so this is only a freshness question, not a correctness one.
