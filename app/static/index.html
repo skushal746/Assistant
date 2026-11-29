@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dealership Inventory Assistant</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header>
+    <h1>Dealership Inventory</h1>
+    <nav>
+      <button data-tab="inventory" class="active">Inventory</button>
+      <button data-tab="dealerships">Dealerships</button>
+      <button data-tab="sync">Sync</button>
+      <button data-tab="chat">Assistant</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- Inventory -->
+    <section id="tab-inventory" class="tab active">
+      <div class="toolbar">
+        <select id="inv-dealer-filter"></select>
+        <select id="inv-status-filter">
+          <option value="">Any status</option>
+          <option value="available">Available</option>
+          <option value="reserved">Reserved</option>
+          <option value="sold">Sold</option>
+        </select>
+        <input id="inv-search" placeholder="Search make, model or VIN">
+        <button id="inv-add" class="primary">Add vehicle</button>
+      </div>
+      <table>
+        <thead>
+          <tr><th>Dealership</th><th>Vehicle</th><th>VIN</th><th>Price</th><th>Miles</th><th>Status</th><th>Index</th><th></th></tr>
+        </thead>
+        <tbody id="inv-body"></tbody>
+      </table>
+    </section>
+
+    <!-- Dealerships -->
+    <section id="tab-dealerships" class="tab">
+      <div class="toolbar">
+        <button id="dealer-add" class="primary">Add dealership</button>
+      </div>
+      <table>
+        <thead><tr><th>Name</th><th>City</th><th>State</th><th>Address</th><th>Phone</th><th></th></tr></thead>
+        <tbody id="dealer-body"></tbody>
+      </table>
+    </section>
+
+    <!-- Sync -->
+    <section id="tab-sync" class="tab">
+      <div class="card">
+        <h2>Vector index sync</h2>
+        <p>Every inventory change is written to MySQL first, then to the vector index. Rows marked <b>failed</b> are retried by resync.</p>
+        <div id="sync-stats" class="stats"></div>
+        <button id="resync" class="primary">Resync all vehicles</button>
+      </div>
+    </section>
+
+    <!-- Chatbot: text and speech modes -->
+    <section id="tab-chat" class="tab">
+      <div class="chat">
+        <div class="chat-head">
+          <div class="mode-toggle" role="tablist">
+            <button id="mode-text" class="active" role="tab" aria-selected="true" data-mode="text">Text</button>
+            <button id="mode-speech" role="tab" aria-selected="false" data-mode="speech">Speech</button>
+          </div>
+          <select id="chat-dealer"></select>
+          <input id="chat-max-price" type="number" min="0" placeholder="Max price $">
+        </div>
+
+        <div id="chat-log" class="chat-log" aria-live="polite"></div>
+
+        <form id="chat-text-form" class="chat-input">
+          <input id="chat-text" placeholder="Ask about a vehicle, e.g. a family SUV under $30,000" autocomplete="off">
+          <button type="submit" class="primary">Send</button>
+        </form>
+
+        <div id="chat-speech" class="chat-input speech" hidden>
+          <button id="mic" class="mic">Hold to talk</button>
+          <span id="mic-status">Press and hold, then release to send.</span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="modal">
+    <form id="modal-form" method="dialog"></form>
+  </dialog>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
