@@ -230,3 +230,40 @@ Today the assistant searches the whole inventory, across all dealerships. The fo
 - Do visitors need accounts, or is an anonymous session per browser enough?
 - Should sites share one vector collection with a filter, or get their own collections?
 - Who owns a site's admin login? One login for the whole app, or one per site?
+
+### 5. Voice or text chat, for each site
+
+The app already has a text/speech toggle in its Assistant tab, but it's a single internal chat. This improvement brings the same choice to every site's chatbot from improvement 4, and makes the voice path work well for visitors on their own websites.
+
+**Behavior:**
+- Each site chat shows a **Text / Voice** switch. Visitors can switch at any time, and the conversation carries over.
+- **Voice** is press-and-hold to talk, or optional hands-free mode with voice activity detection that sends when the visitor pauses.
+- Answers are shown as text and, in voice mode, read aloud. Visitors can stop playback or type a follow-up while audio is playing.
+- A site can disable either mode, for example a text-only chat on a site where visitors are usually on mobile and prefer typing.
+
+**Making voice feel responsive:**
+- **Streaming.** Stream the LLM answer token by token into the text view, and start TTS on the first complete sentence rather than waiting for the full reply. This is the biggest factor in how fast voice feels.
+- **Interruption.** If the visitor starts speaking while the assistant is talking, stop playback and take the new question.
+- **Speech output format.** Ask the model for short, spoken-friendly answers in voice mode (no markdown, no long lists), and strip markup before TTS.
+- **Language.** Detect or let the site set the language for both STT and TTS. Whisper handles many languages; gTTS needs a language code per reply.
+
+**Delivery and browser constraints:**
+- The embedded widget needs HTTPS on the site's domain, because microphone access requires a secure context.
+- Autoplay of audio is blocked until the visitor has interacted with the page, so the first reply after page load may need a tap to play.
+- Mobile browsers handle recording differently; test the widget on iOS Safari and Android Chrome, not only on desktop.
+
+**Quality and safety:**
+- **Transcript review.** Store the transcript with each voice turn so staff can check misheard words, which are the most common cause of wrong answers in voice mode.
+- **Confirmation for key facts.** When a voice answer names a price or a unit, repeat the dealership or property name so a misheard word is less likely to mislead the visitor.
+- **Usage limits.** Voice costs more than text (speech-to-text, TTS, and longer audio), so apply rate limits and a maximum recording length per visitor.
+
+**What changes in the code:**
+- The per-site chat page and widget get the same mode switch as the admin Assistant tab.
+- The voice endpoints (`/api/voice/chat`, `/api/tts`) gain a `site_id` and language parameter, and move to streaming responses.
+- Speech-to-text and text-to-speech run in the backend, so the widget stays a thin client.
+
+**Open decisions:**
+- Should the first version stream responses, or start with request/response and add streaming later?
+- Hands-free voice (voice activity detection) or press-and-hold only?
+- Which languages must be supported at launch?
+- Should the speech services move to a hosted provider for better quality and latency, or stay local (faster-whisper, gTTS)? Local keeps data on your infrastructure but gTTS needs internet and voices are basic.
