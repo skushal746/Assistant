@@ -1,6 +1,6 @@
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const money = (n) => "$" + Number(n).toLocaleString("en-US");
+const money = (n, currency = "USD") => `${currency} ${Number(n).toLocaleString("en-US")}`;
 
 async function api(path, options = {}) {
   const res = await fetch(path, options);
@@ -11,13 +11,12 @@ async function api(path, options = {}) {
   }
   return res.status === 204 ? null : res;
 }
-const json = (method, body) => ({
-  method,
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify(body),
-});
+const json = (method, body) => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
-let dealerships = [];
+// Loaded from the API at boot. The UI never hard-codes listing attributes.
+let organizations = [];
+let listingTypes = {}; // key -> { key, label, price_label, attributes: [...] }
+let listingsCache = [];
 
 // ---------- tabs ----------
 
@@ -26,82 +25,123 @@ document.querySelectorAll("nav button").forEach((btn) =>
     document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("active", b === btn));
     document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.id === `tab-${btn.dataset.tab}`));
     if (btn.dataset.tab === "sync") loadSync();
-    if (btn.dataset.tab === "inventory") loadVehicles();
-    if (btn.dataset.tab === "dealerships") loadDealerships();
+    if (btn.dataset.tab === "listings") loadListings();
+    if (btn.dataset.tab === "organizations") loadOrganizations();
   })
 );
 
-// ---------- modal form ----------
+// ---------- generic form dialog ----------
+// A field spec: { name, label, kind: text|long|number|choice, required, choices: [value | [value, text]], wide }
 
-function openForm({ title, fields, values = {}, onSubmit }) {
+function inputFor(spec, value) {
+  const label = document.createElement("label");
+  if (spec.wide || spec.kind === "long") label.className = "wide";
+  label.append(spec.label + (spec.required ? " *" : ""));
+  let input;
+  if (spec.kind === "choice") {
+    input = document.createElement("select");
+    for (const c of spec.choices || []) {
+      const [v, t] = Array.isArray(c) ? c : [c, c];
+      input.appendChild(new Option(t, v));
+    }
+  } else if (spec.kind === "long") {
+    input = document.createElement("textarea");
+    input.rows = 3;
+  } else {
+    input = document.createElement("input");
+    input.type = spec.kind === "number" ? "number" : "text";
+    if (spec.kind === "number") input.step = "any";
+  }
+  input.name = spec.name;
+  if (spec.required) input.required = true;
+  if (value !== undefined && value !== null) input.value = value;
+  label.appendChild(input);
+  return label;
+}
+
+function readRaw(form) {
+  const out = {};
+  for (const el of form.elements) if (el.name) out[el.name] = el.value;
+  return out;
+}
+
+function collect(form, specs) {
+  const out = {};
+  for (const s of specs) {
+    const raw = form.elements[s.name]?.value ?? "";
+    if (raw === "") {
+      // Empty numbers are omitted; empty text is sent as null so an update can clear it.
+      if (s.kind !== "number" && !s.required) out[s.name] = null;
+      continue;
+    }
+    out[s.name] = s.kind === "number" ? Number(raw) : raw;
+  }
+  return out;
+}
+
+/**
+ * openForm options:
+ *  title, values, onSubmit(data)
+ *  specs: array, or function(values) -> array
+ *  typeField + typeSpecs(typeKey): optional second group of fields that depends on a type select
+ *  attrKey: when typeSpecs is used, those values are sent under this key (e.g. "attributes")
+ */
+function openForm({ title, specs, values = {}, onSubmit, typeField, typeSpecs, attrKey = "attributes" }) {
   const dialog = $("#modal");
   const form = $("#modal-form");
-  form.innerHTML = "";
-  const heading = document.createElement("h3");
-  heading.className = "wide";
-  heading.textContent = title;
-  form.appendChild(heading);
 
-  for (const f of fields) {
-    const label = document.createElement("label");
-    if (f.wide) label.className = "wide";
-    label.append(f.label);
-    let input;
-    if (f.options) {
-      input = document.createElement("select");
-      for (const [val, text] of f.options) {
-        const opt = new Option(text, val);
-        input.appendChild(opt);
+  const draw = (vals) => {
+    form.innerHTML = "";
+    const heading = document.createElement("h3");
+    heading.className = "wide";
+    heading.textContent = title;
+    form.appendChild(heading);
+
+    const baseSpecs = typeof specs === "function" ? specs(vals) : specs;
+    const extraSpecs = typeSpecs ? typeSpecs(vals[typeField]) : [];
+    for (const s of [...baseSpecs, ...extraSpecs]) form.appendChild(inputFor(s, vals[s.name]));
+
+    if (typeField) {
+      form.elements[typeField].addEventListener("change", () => draw(readRaw(form)));
+    }
+
+    const error = document.createElement("div");
+    error.className = "error";
+    form.appendChild(error);
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    actions.innerHTML = `<button type="button" class="link" id="modal-cancel">Cancel</button><button type="submit" class="primary">Save</button>`;
+    form.appendChild(actions);
+
+    $("#modal-cancel").onclick = () => dialog.close();
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const data = collect(form, [...baseSpecs, ...extraSpecs]);
+      if (typeSpecs) {
+        const attrs = {};
+        for (const s of extraSpecs) {
+          if (s.name in data) attrs[s.name] = data[s.name];
+          delete data[s.name];
+        }
+        data[attrKey] = attrs;
       }
-    } else {
-      input = document.createElement("input");
-      input.type = f.type || "text";
-      if (f.required) input.required = true;
-      if (f.min !== undefined) input.min = f.min;
-      if (f.max !== undefined) input.max = f.max;
-      if (f.minLength) input.minLength = f.minLength;
-    }
-    input.name = f.name;
-    const current = values[f.name];
-    if (current !== undefined && current !== null) input.value = current;
-    label.appendChild(input);
-    form.appendChild(label);
-  }
-
-  const error = document.createElement("div");
-  error.className = "error";
-  form.appendChild(error);
-
-  const actions = document.createElement("div");
-  actions.className = "actions";
-  actions.innerHTML = `<button type="button" class="link" id="modal-cancel">Cancel</button><button type="submit" class="primary">Save</button>`;
-  form.appendChild(actions);
-
-  $("#modal-cancel").onclick = () => dialog.close();
-  form.onsubmit = async (e) => {
-    e.preventDefault();
-    const data = {};
-    for (const f of fields) {
-      const raw = form.elements[f.name].value;
-      if (raw === "") {
-        if (!f.number) data[f.name] = null; // clearing a text field
-        continue;                            // empty numbers are simply omitted
+      try {
+        await onSubmit(data);
+        dialog.close();
+      } catch (err) {
+        error.textContent = err.message;
       }
-      data[f.name] = f.number ? Number(raw) : raw;
-    }
-    try {
-      await onSubmit(data);
-      dialog.close();
-    } catch (err) {
-      error.textContent = err.message;
-    }
+    };
   };
+
+  draw(values);
   dialog.showModal();
 }
 
-// ---------- dealerships ----------
+// ---------- organizations ----------
 
-const dealerFields = [
+const orgSpecs = [
   { name: "name", label: "Name", required: true },
   { name: "city", label: "City", required: true },
   { name: "state", label: "State", required: true },
@@ -109,142 +149,169 @@ const dealerFields = [
   { name: "phone", label: "Phone" },
 ];
 
-function dealerOptions(includeAll) {
-  const opts = dealerships.map((d) => [d.id, d.name]);
-  return includeAll ? [["", "All dealerships"], ...opts] : opts;
-}
-
-async function refreshDealerships() {
-  dealerships = await (await api("/api/dealerships")).json();
-  for (const sel of ["#inv-dealer-filter", "#chat-dealer"]) {
+async function refreshOrganizations() {
+  organizations = await (await api("/api/organizations")).json();
+  for (const sel of ["#list-org-filter", "#chat-org"]) {
     const el = $(sel);
     const current = el.value;
     el.innerHTML = "";
-    dealerOptions(true).forEach(([v, t]) => el.appendChild(new Option(t, v)));
+    el.appendChild(new Option("All organizations", ""));
+    organizations.forEach((o) => el.appendChild(new Option(o.name, o.id)));
     el.value = current;
   }
 }
 
-async function loadDealerships() {
-  await refreshDealerships();
-  const rows = dealerships.map((d) => `
+async function loadOrganizations() {
+  await refreshOrganizations();
+  const rows = organizations.map((o) => `
     <tr>
-      <td>${esc(d.name)}</td><td>${esc(d.city)}</td><td>${esc(d.state)}</td>
-      <td>${esc(d.address || "")}</td><td>${esc(d.phone || "")}</td>
+      <td>${esc(o.name)}</td><td>${esc(o.city)}</td><td>${esc(o.state)}</td>
+      <td>${esc(o.address || "")}</td><td>${esc(o.phone || "")}</td>
       <td>
-        <button class="link" data-edit-dealer="${d.id}">Edit</button>
-        <button class="danger" data-del-dealer="${d.id}">Delete</button>
+        <button class="link" data-edit-org="${o.id}">Edit</button>
+        <button class="danger" data-del-org="${o.id}">Delete</button>
       </td>
     </tr>`).join("");
-  $("#dealer-body").innerHTML = rows || `<tr><td colspan="6">No dealerships yet.</td></tr>`;
+  $("#org-body").innerHTML = rows || `<tr><td colspan="6">No organizations yet.</td></tr>`;
 }
 
-$("#dealer-add").onclick = () =>
+$("#org-add").onclick = () =>
   openForm({
-    title: "Add dealership",
-    fields: dealerFields,
-    onSubmit: async (data) => { await api("/api/dealerships", json("POST", data)); await loadDealerships(); },
+    title: "Add organization",
+    specs: orgSpecs,
+    onSubmit: async (data) => { await api("/api/organizations", json("POST", data)); await loadOrganizations(); },
   });
 
-$("#dealer-body").addEventListener("click", async (e) => {
-  const edit = e.target.dataset.editDealer;
-  const del = e.target.dataset.delDealer;
+$("#org-body").addEventListener("click", async (e) => {
+  const edit = e.target.dataset.editOrg;
+  const del = e.target.dataset.delOrg;
   if (edit) {
-    const d = dealerships.find((x) => x.id == edit);
+    const o = organizations.find((x) => x.id == edit);
     openForm({
-      title: "Edit dealership",
-      fields: dealerFields,
-      values: d,
-      onSubmit: async (data) => { await api(`/api/dealerships/${edit}`, json("PUT", data)); await loadDealerships(); },
+      title: "Edit organization",
+      specs: orgSpecs,
+      values: o,
+      onSubmit: async (data) => { await api(`/api/organizations/${edit}`, json("PUT", data)); await loadOrganizations(); },
     });
   }
   if (del) {
-    if (!confirm("Delete this dealership and all of its vehicles?")) return;
-    await api(`/api/dealerships/${del}`, { method: "DELETE" });
-    await loadDealerships();
+    if (!confirm("Delete this organization and all of its listings?")) return;
+    await api(`/api/organizations/${del}`, { method: "DELETE" });
+    await loadOrganizations();
   }
 });
 
-// ---------- inventory ----------
+// ---------- listings ----------
 
-const vehicleFields = (isNew) => [
-  { name: "dealership_id", label: "Dealership", options: dealerships.map((d) => [d.id, d.name]), wide: true },
-  { name: "vin", label: "VIN", required: true, minLength: 11, wide: true },
-  { name: "year", label: "Year", type: "number", number: true, required: true, min: 1950, max: 2100 },
-  { name: "make", label: "Make", required: true },
-  { name: "model", label: "Model", required: true },
-  { name: "trim", label: "Trim" },
-  { name: "body_type", label: "Body type" },
-  { name: "fuel_type", label: "Fuel" },
-  { name: "transmission", label: "Transmission" },
-  { name: "color", label: "Color" },
-  { name: "mileage", label: "Mileage", type: "number", number: true, min: 0 },
-  { name: "price_usd", label: "Price (USD)", type: "number", number: true, required: true, min: 0 },
-  { name: "condition", label: "Condition", options: [["new", "New"], ["used", "Used"], ["certified", "Certified"]] },
-  { name: "status", label: "Status", options: [["available", "Available"], ["reserved", "Reserved"], ["sold", "Sold"]] },
-  { name: "description", label: "Notes", wide: true },
-];
+function typeLabel(key) {
+  return listingTypes[key]?.label || key;
+}
 
-async function loadVehicles() {
+function listingBaseSpecs(vals) {
+  const priceLabel = listingTypes[vals.listing_type]?.price_label || "Price";
+  return [
+    { name: "organization_id", label: "Organization", kind: "choice", choices: organizations.map((o) => [o.id, o.name]), required: true, wide: true },
+    { name: "listing_type", label: "Type", kind: "choice", choices: Object.values(listingTypes).map((t) => [t.key, t.label]), required: true },
+    { name: "reference", label: "Reference (unique per organization)", required: true },
+    { name: "title", label: "Title", required: true, wide: true },
+    { name: "price", label: priceLabel, kind: "number" },
+    { name: "currency", label: "Currency", required: true },
+    { name: "status", label: "Status", kind: "choice", choices: [["available", "Available"], ["reserved", "Reserved"], ["unavailable", "Unavailable"]], required: true },
+    { name: "description", label: "Notes", kind: "long", wide: true },
+  ];
+}
+
+const typeAttributeSpecs = (typeKey) => listingTypes[typeKey]?.attributes || [];
+
+async function loadTypes() {
+  const types = await (await api("/api/listing-types")).json();
+  listingTypes = Object.fromEntries(types.map((t) => [t.key, t]));
+  const sel = $("#list-type-filter");
+  sel.innerHTML = "";
+  sel.appendChild(new Option("All types", ""));
+  types.forEach((t) => sel.appendChild(new Option(t.label, t.key)));
+  const chatSel = $("#chat-type");
+  chatSel.innerHTML = "";
+  chatSel.appendChild(new Option("All types", ""));
+  types.forEach((t) => chatSel.appendChild(new Option(t.label, t.key)));
+}
+
+async function loadListings() {
   const params = new URLSearchParams();
-  if ($("#inv-dealer-filter").value) params.set("dealership_id", $("#inv-dealer-filter").value);
-  if ($("#inv-status-filter").value) params.set("status", $("#inv-status-filter").value);
-  if ($("#inv-search").value) params.set("q", $("#inv-search").value);
-  const vehicles = await (await api(`/api/vehicles?${params}`)).json();
-  const rows = vehicles.map((v) => `
+  if ($("#list-org-filter").value) params.set("organization_id", $("#list-org-filter").value);
+  if ($("#list-type-filter").value) params.set("listing_type", $("#list-type-filter").value);
+  if ($("#list-status-filter").value) params.set("status", $("#list-status-filter").value);
+  if ($("#list-search").value) params.set("q", $("#list-search").value);
+  listingsCache = await (await api(`/api/listings?${params}`)).json();
+  const rows = listingsCache.map((x) => `
     <tr>
-      <td>${esc(v.dealership_name)}</td>
-      <td>${esc(`${v.year} ${v.make} ${v.model} ${v.trim || ""}`)}</td>
-      <td><code>${esc(v.vin)}</code></td>
-      <td>${money(v.price_usd)}</td>
-      <td>${Number(v.mileage).toLocaleString("en-US")}</td>
-      <td><span class="badge ${esc(v.status)}">${esc(v.status)}</span></td>
-      <td><span class="badge ${esc(v.vector_sync_status)}">${esc(v.vector_sync_status)}</span></td>
+      <td>${esc(x.organization_name)}</td>
+      <td>${esc(typeLabel(x.listing_type))}</td>
+      <td>${esc(x.title)}</td>
+      <td><code>${esc(x.reference)}</code></td>
+      <td>${x.price == null ? "—" : money(x.price, x.currency)}</td>
+      <td><span class="badge ${esc(x.status)}">${esc(x.status)}</span></td>
+      <td><span class="badge ${esc(x.vector_sync_status)}">${esc(x.vector_sync_status)}</span></td>
       <td>
-        <button class="link" data-edit-vehicle="${v.id}">Edit</button>
-        <button class="danger" data-del-vehicle="${v.id}">Delete</button>
+        <button class="link" data-edit-listing="${x.id}">Edit</button>
+        <button class="danger" data-del-listing="${x.id}">Delete</button>
       </td>
     </tr>`).join("");
-  $("#inv-body").innerHTML = rows || `<tr><td colspan="8">No vehicles match.</td></tr>`;
-  window.__vehicles = vehicles;
+  $("#list-body").innerHTML = rows || `<tr><td colspan="8">No listings match.</td></tr>`;
 }
 
-$("#inv-add").onclick = () =>
+$("#list-add").onclick = () =>
   openForm({
-    title: "Add vehicle",
-    fields: vehicleFields(true),
-    values: { dealership_id: dealerships[0]?.id, condition: "used", status: "available", fuel_type: "gasoline", transmission: "automatic", body_type: "sedan" },
-    onSubmit: async (data) => { await api("/api/vehicles", json("POST", numericFix(data))); await loadVehicles(); },
+    title: "Add listing",
+    specs: listingBaseSpecs,
+    typeField: "listing_type",
+    typeSpecs: typeAttributeSpecs,
+    values: {
+      listing_type: listingTypes.vehicle ? "vehicle" : Object.keys(listingTypes)[0],
+      organization_id: organizations[0]?.id,
+      status: "available",
+      currency: "USD",
+    },
+    onSubmit: async (data) => {
+      data.organization_id = Number(data.organization_id);
+      await api("/api/listings", json("POST", data));
+      await loadListings();
+    },
   });
 
-function numericFix(data) {
-  // Form values are strings; the API expects ints for dealership_id.
-  if (data.dealership_id != null) data.dealership_id = Number(data.dealership_id);
-  return data;
-}
-
-$("#inv-body").addEventListener("click", async (e) => {
-  const edit = e.target.dataset.editVehicle;
-  const del = e.target.dataset.delVehicle;
+$("#list-body").addEventListener("click", async (e) => {
+  const edit = e.target.dataset.editListing;
+  const del = e.target.dataset.delListing;
   if (edit) {
-    const v = window.__vehicles.find((x) => x.id == edit);
+    const x = listingsCache.find((l) => l.id == edit);
     openForm({
-      title: "Edit vehicle",
-      fields: vehicleFields(false),
-      values: v,
-      onSubmit: async (data) => { await api(`/api/vehicles/${edit}`, json("PUT", numericFix(data))); await loadVehicles(); },
+      title: "Edit listing",
+      specs: listingBaseSpecs,
+      typeField: "listing_type",
+      typeSpecs: typeAttributeSpecs,
+      values: { ...x, ...x.attributes },
+      onSubmit: async (data) => {
+        data.organization_id = Number(data.organization_id);
+        await api(`/api/listings/${edit}`, json("PUT", data));
+        await loadListings();
+      },
     });
   }
   if (del) {
-    if (!confirm("Delete this vehicle?")) return;
-    await api(`/api/vehicles/${del}`, { method: "DELETE" });
-    await loadVehicles();
+    if (!confirm("Delete this listing?")) return;
+    await api(`/api/listings/${del}`, { method: "DELETE" });
+    await loadListings();
   }
 });
 
-["#inv-dealer-filter", "#inv-status-filter"].forEach((s) => $(s).addEventListener("change", loadVehicles));
+["#list-org-filter", "#list-type-filter", "#list-status-filter"].forEach((s) =>
+  $(s).addEventListener("change", loadListings)
+);
 let searchTimer;
-$("#inv-search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadVehicles, 250); });
+$("#list-search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(loadListings, 250);
+});
 
 // ---------- sync ----------
 
@@ -259,7 +326,7 @@ $("#resync").onclick = async () => {
   $("#resync").disabled = true;
   try {
     const r = await (await api("/api/sync/resync", { method: "POST" })).json();
-    alert(`Resynced ${r.total} vehicles: ${r.synced} synced, ${r.failed} failed.`);
+    alert(`Resynced ${r.total} listings: ${r.synced} synced, ${r.failed} failed.`);
   } catch (err) {
     alert(err.message);
   } finally {
@@ -268,7 +335,7 @@ $("#resync").onclick = async () => {
   }
 };
 
-// ---------- chatbot: text mode and speech mode ----------
+// ---------- assistant: text mode and speech mode ----------
 
 const chat = { mode: "text", recorder: null, chunks: [], busy: false };
 
@@ -279,7 +346,9 @@ function addMessage(role, text, extra = {}) {
   if (extra.sources && extra.sources.length) {
     const s = document.createElement("div");
     s.className = "sources";
-    s.textContent = "Sources: " + extra.sources.map((x) => `${x.title} (${x.dealership}, ${money(x.price_usd)})`).join(" · ");
+    s.textContent = "Sources: " + extra.sources
+      .map((x) => `${x.title} (${x.organization}${x.price != null ? ", " + money(x.price, x.currency) : ""})`)
+      .join(" · ");
     div.appendChild(s);
   }
   if (extra.speak) {
@@ -295,11 +364,13 @@ function addMessage(role, text, extra = {}) {
 }
 
 function chatFilters() {
-  const dealer = $("#chat-dealer").value;
+  const org = $("#chat-org").value;
+  const type = $("#chat-type").value;
   const max = $("#chat-max-price").value;
   return {
-    ...(dealer ? { dealership_id: Number(dealer) } : {}),
-    ...(max ? { max_price_usd: Number(max) } : {}),
+    ...(org ? { organization_id: Number(org) } : {}),
+    ...(type ? { listing_type: type } : {}),
+    ...(max ? { max_price: Number(max) } : {}),
   };
 }
 
@@ -409,6 +480,12 @@ async function speak(text, button) {
 // ---------- boot ----------
 
 (async () => {
-  await refreshDealerships();
-  loadVehicles();
+  try {
+    const cfg = await (await api("/api/config")).json();
+    $("#app-title").textContent = cfg.assistant_name;
+    document.title = cfg.assistant_name;
+  } catch (_) {}
+  await loadTypes();
+  await refreshOrganizations();
+  loadListings();
 })();

@@ -4,8 +4,8 @@ import pytest
 
 from app.db import create_db_engine, init_db, make_session_factory
 from app.embeddings import HashEmbedder
-from app.inventory_service import InventoryService
-from app.vector_store import VehicleVectorStore
+from app.listing_service import ListingService
+from app.vector_store import ListingVectorStore
 
 
 class FakeLLM:
@@ -36,7 +36,7 @@ def session_factory(engine):
 
 @pytest.fixture
 def vectors(tmp_path):
-    return VehicleVectorStore(str(tmp_path / "chroma"), "test_inventory", HashEmbedder())
+    return ListingVectorStore(str(tmp_path / "chroma"), "test_listings", HashEmbedder())
 
 
 @pytest.fixture
@@ -47,35 +47,14 @@ def session(session_factory):
 
 @pytest.fixture
 def svc(session, vectors):
-    return InventoryService(session, vectors)
+    return ListingService(session, vectors)
 
 
 @pytest.fixture
-def dealers(svc):
-    a = svc.create_dealership({"name": "Summit Auto", "city": "Denver", "state": "CO"})
-    b = svc.create_dealership({"name": "Harbor Motors", "city": "Seattle", "state": "WA"})
+def orgs(svc):
+    a = svc.create_organization({"name": "Summit Auto", "city": "Denver", "state": "CO"})
+    b = svc.create_organization({"name": "Maple Court", "city": "Seattle", "state": "WA"})
     return a, b
-
-
-def vehicle_payload(dealership_id, vin, **overrides):
-    data = {
-        "dealership_id": dealership_id,
-        "vin": vin,
-        "make": "Toyota",
-        "model": "Camry",
-        "year": 2022,
-        "body_type": "sedan",
-        "fuel_type": "gasoline",
-        "transmission": "automatic",
-        "color": "White",
-        "mileage": 12000,
-        "price_usd": 24000,
-        "condition": "used",
-        "status": "available",
-        "description": "Clean history.",
-    }
-    data.update(overrides)
-    return data
 
 
 @pytest.fixture
@@ -83,11 +62,61 @@ def llm():
     return FakeLLM()
 
 
+def vehicle_payload(organization_id, reference, **overrides):
+    data = {
+        "organization_id": organization_id,
+        "listing_type": "vehicle",
+        "reference": reference,
+        "title": "2022 Toyota Camry",
+        "price": 24000,
+        "currency": "USD",
+        "status": "available",
+        "description": "Clean history.",
+        "attributes": {
+            "make": "Toyota",
+            "model": "Camry",
+            "year": 2022,
+            "vin": reference,
+            "body_type": "sedan",
+            "fuel_type": "gasoline",
+            "transmission": "automatic",
+            "color": "White",
+            "mileage": 12000,
+            "condition": "used",
+        },
+    }
+    data.update(overrides)
+    return data
+
+
+def apartment_payload(organization_id, reference, **overrides):
+    data = {
+        "organization_id": organization_id,
+        "listing_type": "apartment",
+        "reference": reference,
+        "title": "2-bedroom apartment, unit 101",
+        "price": 2400,
+        "currency": "USD",
+        "status": "available",
+        "description": "Renovated kitchen.",
+        "attributes": {
+            "bedrooms": 2,
+            "bathrooms": 1,
+            "sqft": 900,
+            "lease_term": "12 months",
+            "pet_policy": "Cats and dogs allowed",
+            "amenities": "Gym, parking",
+        },
+    }
+    data.update(overrides)
+    return data
+
+
 @pytest.fixture
 def client(session_factory, vectors, llm):
     """
     FastAPI test client wired to the SQLite session factory, hash embedder and fake LLM.
-    The app lifespan is skipped (no MySQL/ChromaDB/API key needed); app.state is set directly.
+    The app lifespan is skipped (no MySQL, ChromaDB or API key needed); app.state is set directly.
     """
     from fastapi.testclient import TestClient
 

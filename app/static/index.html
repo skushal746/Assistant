@@ -3,50 +3,51 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Dealership Inventory Assistant</title>
+  <title>Listing Assistant</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
   <header>
-    <h1>Dealership Inventory</h1>
+    <h1 id="app-title">Listing Assistant</h1>
     <nav>
-      <button data-tab="inventory" class="active">Inventory</button>
-      <button data-tab="dealerships">Dealerships</button>
+      <button data-tab="listings" class="active">Listings</button>
+      <button data-tab="organizations">Organizations</button>
       <button data-tab="sync">Sync</button>
       <button data-tab="chat">Assistant</button>
     </nav>
   </header>
 
   <main>
-    <!-- Inventory -->
-    <section id="tab-inventory" class="tab active">
+    <!-- Listings -->
+    <section id="tab-listings" class="tab active">
       <div class="toolbar">
-        <select id="inv-dealer-filter"></select>
-        <select id="inv-status-filter">
+        <select id="list-org-filter"></select>
+        <select id="list-type-filter"></select>
+        <select id="list-status-filter">
           <option value="">Any status</option>
           <option value="available">Available</option>
           <option value="reserved">Reserved</option>
-          <option value="sold">Sold</option>
+          <option value="unavailable">Unavailable</option>
         </select>
-        <input id="inv-search" placeholder="Search make, model or VIN">
-        <button id="inv-add" class="primary">Add vehicle</button>
+        <input id="list-search" placeholder="Search title or reference">
+        <button id="list-add" class="primary">Add listing</button>
       </div>
       <table>
         <thead>
-          <tr><th>Dealership</th><th>Vehicle</th><th>VIN</th><th>Price</th><th>Miles</th><th>Status</th><th>Index</th><th></th></tr>
+          <tr><th>Organization</th><th>Type</th><th>Title</th><th>Reference</th><th>Price</th><th>Status</th><th>Index</th><th></th></tr>
         </thead>
-        <tbody id="inv-body"></tbody>
+        <tbody id="list-body"></tbody>
       </table>
     </section>
 
-    <!-- Dealerships -->
-    <section id="tab-dealerships" class="tab">
+    <!-- Organizations -->
+    <section id="tab-organizations" class="tab">
       <div class="toolbar">
-        <button id="dealer-add" class="primary">Add dealership</button>
+        <button id="org-add" class="primary">Add organization</button>
       </div>
       <table>
         <thead><tr><th>Name</th><th>City</th><th>State</th><th>Address</th><th>Phone</th><th></th></tr></thead>
-        <tbody id="dealer-body"></tbody>
+        <tbody id="org-body"></tbody>
       </table>
     </section>
 
@@ -54,13 +55,13 @@
     <section id="tab-sync" class="tab">
       <div class="card">
         <h2>Vector index sync</h2>
-        <p>Every inventory change is written to MySQL first, then to the vector index. Rows marked <b>failed</b> are retried by resync.</p>
+        <p>Every listing change is written to MySQL first, then to the vector index. Rows marked <b>failed</b> are retried by resync.</p>
         <div id="sync-stats" class="stats"></div>
-        <button id="resync" class="primary">Resync all vehicles</button>
+        <button id="resync" class="primary">Resync all listings</button>
       </div>
     </section>
 
-    <!-- Chatbot: text and speech modes -->
+    <!-- Assistant: text and speech modes -->
     <section id="tab-chat" class="tab">
       <div class="chat">
         <div class="chat-head">
@@ -68,14 +69,15 @@
             <button id="mode-text" class="active" role="tab" aria-selected="true" data-mode="text">Text</button>
             <button id="mode-speech" role="tab" aria-selected="false" data-mode="speech">Speech</button>
           </div>
-          <select id="chat-dealer"></select>
-          <input id="chat-max-price" type="number" min="0" placeholder="Max price $">
+          <select id="chat-org"></select>
+          <select id="chat-type"></select>
+          <input id="chat-max-price" type="number" min="0" placeholder="Max price">
         </div>
 
         <div id="chat-log" class="chat-log" aria-live="polite"></div>
 
         <form id="chat-text-form" class="chat-input">
-          <input id="chat-text" placeholder="Ask about a vehicle, e.g. a family SUV under $30,000" autocomplete="off">
+          <input id="chat-text" placeholder="Ask a question about the listings" autocomplete="off">
           <button type="submit" class="primary">Send</button>
         </form>
 

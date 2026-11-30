@@ -1,10 +1,12 @@
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+Status = Literal["available", "reserved", "unavailable"]
 
-class DealershipIn(BaseModel):
+
+class OrganizationIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     city: str = Field(min_length=1, max_length=80)
     state: str = Field(min_length=1, max_length=40)
@@ -12,7 +14,7 @@ class DealershipIn(BaseModel):
     phone: Optional[str] = Field(default=None, max_length=32)
 
 
-class DealershipUpdate(BaseModel):
+class OrganizationUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=120)
     city: Optional[str] = Field(default=None, min_length=1, max_length=80)
     state: Optional[str] = Field(default=None, min_length=1, max_length=40)
@@ -20,81 +22,81 @@ class DealershipUpdate(BaseModel):
     phone: Optional[str] = Field(default=None, max_length=32)
 
 
-class DealershipOut(DealershipIn):
+class OrganizationOut(OrganizationIn):
     model_config = ConfigDict(from_attributes=True)
     id: int
 
 
-class VehicleIn(BaseModel):
-    dealership_id: int
-    vin: str = Field(min_length=11, max_length=17)
-    make: str = Field(min_length=1, max_length=60)
-    model: str = Field(min_length=1, max_length=60)
-    year: int = Field(ge=1950, le=2100)
-    trim: Optional[str] = Field(default=None, max_length=60)
-    body_type: str = Field(default="sedan", max_length=30)
-    fuel_type: str = Field(default="gasoline", max_length=20)
-    transmission: str = Field(default="automatic", max_length=20)
-    color: Optional[str] = Field(default=None, max_length=30)
-    mileage: int = Field(default=0, ge=0)
-    price_usd: int = Field(ge=0)
-    condition: Literal["new", "used", "certified"] = "used"
-    status: Literal["available", "reserved", "sold"] = "available"
+class ListingIn(BaseModel):
+    organization_id: int
+    listing_type: str = Field(default="generic", max_length=40)
+    reference: str = Field(min_length=1, max_length=64)
+    title: str = Field(min_length=1, max_length=200)
+    price: Optional[int] = Field(default=None, ge=0)
+    currency: str = Field(default="USD", min_length=3, max_length=3)
+    status: Status = "available"
     description: Optional[str] = None
+    attributes: dict[str, Any] = Field(default_factory=dict)
 
 
-class VehicleUpdate(BaseModel):
-    dealership_id: Optional[int] = None
-    vin: Optional[str] = Field(default=None, min_length=11, max_length=17)
-    make: Optional[str] = Field(default=None, min_length=1, max_length=60)
-    model: Optional[str] = Field(default=None, min_length=1, max_length=60)
-    year: Optional[int] = Field(default=None, ge=1950, le=2100)
-    trim: Optional[str] = Field(default=None, max_length=60)
-    body_type: Optional[str] = Field(default=None, max_length=30)
-    fuel_type: Optional[str] = Field(default=None, max_length=20)
-    transmission: Optional[str] = Field(default=None, max_length=20)
-    color: Optional[str] = Field(default=None, max_length=30)
-    mileage: Optional[int] = Field(default=None, ge=0)
-    price_usd: Optional[int] = Field(default=None, ge=0)
-    condition: Optional[Literal["new", "used", "certified"]] = None
-    status: Optional[Literal["available", "reserved", "sold"]] = None
+class ListingUpdate(BaseModel):
+    organization_id: Optional[int] = None
+    listing_type: Optional[str] = Field(default=None, max_length=40)
+    reference: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    price: Optional[int] = Field(default=None, ge=0)
+    currency: Optional[str] = Field(default=None, min_length=3, max_length=3)
+    status: Optional[Status] = None
     description: Optional[str] = None
+    attributes: Optional[dict[str, Any]] = None
 
 
-class VehicleOut(BaseModel):
+class ListingOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
-    dealership_id: int
-    dealership_name: Optional[str]
-    vin: str
-    make: str
-    model: str
-    year: int
-    trim: Optional[str]
-    body_type: str
-    fuel_type: str
-    transmission: str
-    color: Optional[str]
-    mileage: int
-    price_usd: int
-    condition: str
+    organization_id: int
+    organization_name: Optional[str]
+    listing_type: str
+    reference: str
+    title: str
+    price: Optional[int]
+    currency: str
     status: str
     description: Optional[str]
+    attributes: dict[str, Any]
     vector_sync_status: str
     vector_synced_at: Optional[datetime]
 
 
+class AttributeSpecOut(BaseModel):
+    name: str
+    label: str
+    kind: str
+    required: bool
+    choices: list[str]
+
+
+class ListingTypeOut(BaseModel):
+    key: str
+    label: str
+    price_label: str
+    attributes: list[AttributeSpecOut]
+
+
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
-    dealership_id: Optional[int] = None
-    max_price_usd: Optional[int] = Field(default=None, ge=0)
+    organization_id: Optional[int] = None
+    listing_type: Optional[str] = None
+    max_price: Optional[int] = Field(default=None, ge=0)
 
 
 class SourceOut(BaseModel):
-    vehicle_id: int
+    listing_id: int
     title: str
-    dealership: str
-    price_usd: int
+    listing_type: str
+    organization: str
+    price: Optional[int]
+    currency: str
     status: str
 
 

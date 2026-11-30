@@ -1,12 +1,12 @@
-# Dealership Inventory Assistant
+# Listing Assistant
 
-Manage inventory for several car dealerships in a web UI. Every change is saved to **MySQL** (source of truth) and indexed in a **vector database** (ChromaDB). A chatbot answers customer questions with retrieval-augmented generation, in **text mode** or **speech mode**.
+A generic, configurable chat assistant for any business that publishes listings: car dealerships, apartment communities, or any other type you add. Manage organizations and their listings in a web UI. Every change is saved to **MySQL** (source of truth) and indexed in a **vector database** (ChromaDB). A chatbot answers customer questions with retrieval-augmented generation, in **text mode** or **speech mode**.
 
 ## Architecture
 
 ```
 Browser UI (app/static)
-  ├─ Inventory / Dealerships admin  ──► FastAPI ──► InventoryService ──► MySQL   (source of truth)
+  ├─ Listings / Organizations admin ──► FastAPI ──► ListingService   ──► MySQL   (source of truth)
   │                                                        └─────────► ChromaDB  (vector index)
   └─ Chatbot
        ├─ Text mode:   question ─────────────────────────────────────────┐
@@ -22,7 +22,7 @@ Browser UI (app/static)
        speech mode also: answer ─► gTTS (TTS) ─► audio playback
 ```
 
-**Write flow.** `InventoryService` commits the change to MySQL, then upserts (or deletes) the matching vector. If the vector write fails, the MySQL change stays and the row is marked `vector_sync_status = failed`. `POST /api/sync/resync` repairs these.
+**Write flow.** `ListingService` commits the change to MySQL, then upserts (or deletes) the matching vector. If the vector write fails, the MySQL change stays and the row is marked `vector_sync_status = failed`. `POST /api/sync/resync` repairs these.
 
 **Read flow.** The vector index only proposes candidates. Each candidate is re-read from MySQL, and anything no longer `available` is dropped, so stale vectors can't produce wrong prices or sold cars.
 
@@ -56,7 +56,8 @@ cp .env.example .env         # then fill in the values, e.g. ANTHROPIC_API_KEY
 | `TTS_LANG` | gTTS language | `en` |
 
 ```bash
-# 4. Seed 10 dealerships with 60 vehicles (writes MySQL and the vector index)
+# 4. Seed sample data: 10 car dealerships (60 vehicles) and 3 apartment communities (15 units)
+#    (writes MySQL and the vector index). Use --dataset vehicles|apartments to pick one.
 export $(grep -v '^#' .env | xargs)   # or set the variables another way
 python -m scripts.seed                # add --force to wipe and reseed
 
@@ -66,25 +67,28 @@ uvicorn app.main:app --reload
 
 Open http://localhost:8000.
 
-- **Inventory**: filter by dealership, status or search text. Add, edit or delete vehicles. Each row shows its vector sync status.
-- **Dealerships**: add, edit or delete dealerships (deleting one removes its vehicles and their vectors).
+- **Listings**: filter by organization, type, status or search text. Add, edit or delete listings. The form fields come from the listing type, so a vehicle shows make/model/VIN and an apartment shows bedrooms/lease term. Each row shows its vector sync status.
+- **Organizations**: add, edit or delete organizations (deleting one removes its listings and their vectors).
 - **Sync**: counts per sync status, and a resync button.
 - **Assistant**: one chatbot with two modes.
   - **Text**: type a question.
   - **Speech**: press and hold the button, speak, release. The transcript is shown, the answer is shown and read aloud. Speech mode needs microphone permission, which browsers grant on `localhost`.
-  - Both modes accept a dealership filter and a max-price filter.
+  - Both modes accept an organization filter, a listing-type filter and a max-price filter.
+  - The assistant's name and persona come from `ASSISTANT_NAME` and `ASSISTANT_DOMAIN` in `.env`.
 
 ## API
 
 | Method | Path | Notes |
 |---|---|---|
-| GET/POST | `/api/dealerships` | |
-| PUT/DELETE | `/api/dealerships/{id}` | delete cascades to vehicles and vectors |
-| GET/POST | `/api/vehicles` | query: `dealership_id`, `status`, `q` |
-| PUT/DELETE | `/api/vehicles/{id}` | |
+| GET | `/api/config` | assistant name for the UI |
+| GET | `/api/listing-types` | listing types and their attribute fields |
+| GET/POST | `/api/organizations` | |
+| PUT/DELETE | `/api/organizations/{id}` | delete cascades to listings and vectors |
+| GET/POST | `/api/listings` | query: `organization_id`, `listing_type`, `status`, `q` |
+| PUT/DELETE | `/api/listings/{id}` | attributes are validated against the listing type |
 | GET | `/api/sync/status` | |
-| POST | `/api/sync/resync` | re-indexes every vehicle from MySQL |
-| POST | `/api/chat` | text mode: `{question, dealership_id?, max_price_usd?}` |
+| POST | `/api/sync/resync` | re-indexes every listing from MySQL |
+| POST | `/api/chat` | text mode: `{question, organization_id?, listing_type?, max_price?}` |
 | POST | `/api/voice/chat` | speech mode: multipart `audio`, returns `transcript` + answer |
 | POST | `/api/tts` | `{text}` → `audio/mpeg` |
 
@@ -114,28 +118,37 @@ Today the app is one Python process that talks to MySQL in Docker and keeps Chro
 | `mysql` | Relational database | Already a container. Add it to the shared network with a healthcheck. |
 | `chroma` | Vector database | Run ChromaDB in server mode and have the backend connect over HTTP, instead of an embedded client writing to `data/chroma/`. Persist it with a named volume. |
 | `backend` | FastAPI API and business logic | Built from a `Dockerfile`. Reaches MySQL and Chroma by service name. Keeps the embedding and Whisper model caches in a volume so they aren't re-downloaded on rebuild. |
-| `frontend` | Static UI and reverse proxy | An nginx container that serves `app/static/` and proxies `/api` to `backend`, so the browser stays on one origin and no CORS setup is needed. |
+| `frontend` | Independent UI app | A separate project in `frontend/` with its own `package.json` and build. It talks to `backend` only through the HTTP API. In dev, a Vite dev server with hot reload. In production, an nginx container that serves the built files and proxies `/api` to `backend`, so the browser stays on one origin and no CORS setup is needed. |
 
 **Why this first:** each part then has its own lifecycle. The database and vector store keep their data in volumes, the backend can be rebuilt or scaled without touching data, and the UI can change without restarting the API.
 
 **What changes:**
-- Add a `Dockerfile` for the backend and one for the frontend (nginx).
+- Add a `Dockerfile` for the backend, and one for the frontend (a multi-stage build: Node builds the app, nginx serves it).
+- Create `frontend/` with the Vite project, and move `app/static/` into it.
+- Generate the frontend's API client from the backend's OpenAPI schema, and commit the generated output so the build doesn't need a running backend.
 - Add `chroma` to `docker-compose.yml` and switch `app/vector_store.py` from `chromadb.PersistentClient` to `chromadb.HttpClient`.
 - Use container hostnames (`mysql`, `chroma`) for the backend's connection settings. Keep `127.0.0.1` for local runs outside Docker, through separate env values.
 - Make the backend wait for the MySQL and Chroma healthchecks before starting.
 - Run the seed as a one-off job (`docker compose run --rm backend python -m scripts.seed`) rather than on every start.
 - Pass `ANTHROPIC_API_KEY` from `.env` through compose, and keep it out of the image.
 
+**Decoupling the UI so it can grow:**
+- The UI is a separate app in `frontend/`. The backend never serves UI files, so the `StaticFiles` mount in `app/main.py` is removed once the frontend container is working.
+- The API is the only contract between them. FastAPI publishes its OpenAPI schema, and the frontend generates its typed client from that schema. A backend change that breaks the UI fails at build time, not in production.
+- Organise the frontend by feature (for example `frontend/src/features/chat`, `features/admin`, `features/import`), each with its own routes, components and API calls. Adding a feature means adding a folder and registering a route, without editing shared code. Shared pieces (API client, layout, design tokens) live in `frontend/src/shared/`.
+- Per-site chatbots (improvement 4) become a route parameter on the same app, not a separate build.
+- Add a frontend test runner and lint step to the same compose setup, so each feature can be checked on its own.
+
 **Open decisions:**
-- Keep the UI as vanilla JS behind nginx, or move to a framework such as React or Vite?
-- Default `docker compose up` to a dev setup with hot reload, or a production-style build?
+- Framework: this plan assumes React with Vite and TypeScript. The current vanilla JS in `app/static/` would be ported. Confirm before the port starts.
+- Default `docker compose up` to a dev setup with hot reload, or a production-style build? Proposed: dev by default, with a `docker-compose.prod.yml` for the production build.
 - Browser microphone access needs `localhost` or HTTPS, so speech mode won't work when the UI is reached over a plain LAN IP.
 
 ### 2. Import listings from any website
 
 Today the only way to get data in is the admin UI or the seed script. The second improvement is an import pipeline that loads listings from a website, whether it is a car dealership or an apartment leasing site, into MySQL and the vector index in one step.
 
-**Generalize the data model first.** The schema is built around vehicles and dealerships. Apartments need different fields (bedrooms, bathrooms, sq ft, lease terms, pet policy, amenities). Two options:
+**Generalize the data model first.** *Done: the app now uses a generic `listings` table with type-specific attributes (see `app/listing_types.py`).* The original options were:
 - **Separate tables per listing type** (`vehicles`, `apartment_units`). Typed and easy to query, but every new vertical needs new code.
 - **One `listings` table** with a `listing_type` column, shared core fields (title, price, location, status, source URL) and an `attributes` JSON column for type-specific fields. More flexible, and the vector text can be built from any listing type.
 
